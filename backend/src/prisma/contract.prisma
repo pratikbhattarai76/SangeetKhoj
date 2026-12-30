@@ -5,22 +5,647 @@ capabilities {
   +postgresDriver
 }
 
-model User {
-  id        Int                @id @default(autoincrement())
-  email     String             @unique
-  username  String?
-  name      String?
-  posts     Post[]
-  createdAt DateTime           @default(now()) @onCreate(now())
-  updatedAt temporal.UpdatedAt
+// ENUMS
+
+enum UserRole {
+  @@type("pg/text@1")
+  LEARNER
+  INSTITUTION_REPRESENTATIVE
+  ADMIN
 }
 
-model Post {
-  id        Int                @id @default(autoincrement())
-  title     String
-  content   String?
-  author    User               @relation(fields: [authorId], references: [id])
-  authorId  Int
-  createdAt DateTime           @default(now()) @onCreate(now())
-  updatedAt temporal.UpdatedAt
+enum InstitutionStatus {
+  @@type("pg/text@1")
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REJECTED
+}
+
+enum CategoryType {
+  @@type("pg/text@1")
+  INSTRUMENT
+  VOCAL
+  OTHER
+}
+
+enum ProficiencyLevel {
+  @@type("pg/text@1")
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum CourseStatus {
+  @@type("pg/text@1")
+  DRAFT
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum DayOfWeek {
+  @@type("pg/text@1")
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+enum LearningMode {
+  @@type("pg/text@1")
+  IN_PERSON
+  ONLINE
+  BOTH
+}
+
+enum ApplicationStatus {
+  @@type("pg/text@1")
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+enum EnrolmentStatus {
+  @@type("pg/text@1")
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum InstallmentStatus {
+  @@type("pg/text@1")
+  PENDING
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum PaymentGateway {
+  @@type("pg/text@1")
+  ESEWA
+  KHALTI
+}
+
+enum PaymentStatus {
+  @@type("pg/text@1")
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum EventProcessingStatus {
+  @@type("pg/text@1")
+  RECEIVED
+  PROCESSED
+  FAILED
+}
+
+enum PayoutStatus {
+  @@type("pg/text@1")
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+// 1. USER
+
+model User {
+  id           Uuid     @id @onCreate(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         UserRole
+
+  createdAt    DateTime @default(now())
+  updatedAt    temporal.UpdatedAt
+
+  institutionMemberships InstitutionUser[]
+  learnerPreference     LearnerPreference?
+  interests             LearnerInterest[]
+  availabilities        LearnerAvailability[]
+  applications          Application[] @relation("LearnerApplications")
+  reviewedApplications  Application[] @relation("ApplicationReviewer")
+}
+
+
+// 2. INSTITUTION
+
+
+model Institution {
+  id          Uuid             @id @onCreate(uuid())
+  name        String
+  description String?
+  email       String?          @unique
+  phone       String?
+  address     String
+  latitude    Decimal?
+  longitude   Decimal?
+  website     String?
+  status      InstitutionStatus @default(PENDING)
+
+  createdAt   DateTime @default(now())
+  updatedAt   temporal.UpdatedAt
+
+  representatives InstitutionUser[]
+  courses         Course[]
+  payouts         InstitutionPayout[]
+}
+
+// 3. INSTITUTION USER
+
+model InstitutionUser {
+  id            Uuid @id @onCreate(uuid())
+  institutionId Uuid
+  userId        Uuid
+
+  assignedAt    DateTime @default(now())
+
+  institution Institution @relation(
+    fields: [institutionId],
+    references: [id]
+  )
+
+  user User @relation(
+    fields: [userId],
+    references: [id]
+  )
+
+  @@unique([institutionId, userId])
+  @@index([userId])
+}
+
+// 4. LEARNING CATEGORY
+
+model LearningCategory {
+  id          Uuid        @id @onCreate(uuid())
+  name        String      @unique
+  categoryType CategoryType
+  description String?
+
+  courses   Course[]
+  interests LearnerInterest[]
+}
+
+// 5. COURSE
+
+model Course {
+  id               Uuid @id @onCreate(uuid())
+  institutionId    Uuid
+  categoryId       Uuid
+
+  title            String
+  description      String?
+  proficiencyLevel ProficiencyLevel
+  learningMode     LearningMode @default(IN_PERSON)
+  monthlyFeePaisa  BigInt
+  durationMonths   Int
+  capacity         Int?
+
+  status           CourseStatus @default(DRAFT)
+
+  createdAt        DateTime @default(now())
+  updatedAt        temporal.UpdatedAt
+
+  institution Institution @relation(
+    fields: [institutionId],
+    references: [id]
+  )
+
+  category LearningCategory @relation(
+    fields: [categoryId],
+    references: [id]
+  )
+
+  schedules    CourseSchedule[]
+  applications Application[]
+
+  @@index([institutionId])
+  @@index([categoryId])
+
+  @@check(
+    expression: sql`"monthlyFeePaisa" >= 0`,
+    name: "course_monthly_fee_non_negative"
+  )
+
+  @@check(
+    expression: sql`"durationMonths" > 0`,
+    name: "course_duration_positive"
+  )
+
+  @@check(
+    expression: sql`"capacity" IS NULL OR "capacity" > 0`,
+    name: "course_capacity_positive"
+  )
+}
+
+// 6. COURSE SCHEDULE
+
+model CourseSchedule {
+  id        Uuid      @id @onCreate(uuid())
+  courseId  Uuid
+  dayOfWeek DayOfWeek
+  startTime Time
+  endTime   Time
+
+  startDate Date?
+  endDate   Date?
+
+  course Course @relation(
+    fields: [courseId],
+    references: [id]
+  )
+  @@unique([courseId, dayOfWeek, startTime, endTime])
+  @@index([courseId, dayOfWeek])
+
+  @@check(
+    expression: sql`"startTime" < "endTime"`,
+    name: "course_schedule_valid_time"
+  )
+
+  @@check(
+    expression: sql`"endDate" IS NULL OR "startDate" IS NULL OR "endDate" >= "startDate"`,
+    name: "course_schedule_valid_date_range"
+  )
+}
+
+// 7. LEARNER PREFERENCE
+
+model LearnerPreference {
+  id                    Uuid        @id @onCreate(uuid())
+  userId                Uuid        @unique
+
+  monthlyBudgetPaisa    BigInt
+  maxDistanceKm         Decimal
+  preferredLearningMode LearningMode @default(BOTH)
+
+  updatedAt             temporal.UpdatedAt
+
+  user User @relation(
+    fields: [userId],
+    references: [id]
+  )
+
+  @@check(
+    expression: sql`"monthlyBudgetPaisa" >= 0`,
+    name: "learner_budget_non_negative"
+  )
+
+  @@check(
+    expression: sql`"maxDistanceKm" >= 0`,
+    name: "learner_distance_non_negative"
+  )
+}
+
+// 8. LEARNER INTEREST
+
+model LearnerInterest {
+  id                Uuid             @id @onCreate(uuid())
+  userId            Uuid
+  categoryId        Uuid
+  proficiencyLevel  ProficiencyLevel
+
+  createdAt         DateTime @default(now())
+
+  user User @relation(
+    fields: [userId],
+    references: [id]
+  )
+
+  category LearningCategory @relation(
+    fields: [categoryId],
+    references: [id]
+  )
+
+  @@unique([userId, categoryId])
+  @@index([userId])
+  @@index([categoryId])
+}
+
+// 9. LEARNER AVAILABILITY
+
+model LearnerAvailability {
+  id        Uuid      @id @onCreate(uuid())
+  userId    Uuid
+  dayOfWeek DayOfWeek
+
+  startTime Time
+  endTime   Time
+
+  user User @relation(
+    fields: [userId],
+    references: [id]
+  )
+  @@unique([userId, dayOfWeek, startTime, endTime])
+  @@index([userId, dayOfWeek])
+
+  @@check(
+    expression: sql`"startTime" < "endTime"`,
+    name: "learner_availability_valid_time"
+  )
+}
+
+// 10. APPLICATION
+
+model Application {
+  id              Uuid @id @onCreate(uuid())
+  userId          Uuid
+  courseId        Uuid
+
+  status          ApplicationStatus @default(PENDING)
+
+  appliedAt       DateTime @default(now())
+  reviewedAt      DateTime?
+  reviewedById    Uuid?
+  rejectionReason String?
+
+  user User @relation(
+    "LearnerApplications",
+    fields: [userId],
+    references: [id]
+  )
+
+  course Course @relation(
+    fields: [courseId],
+    references: [id]
+  )
+
+  reviewedBy User? @relation(
+    "ApplicationReviewer",
+    fields: [reviewedById],
+    references: [id]
+  )
+
+  enrolment Enrolment?
+
+  @@unique([userId, courseId])
+  @@index([courseId])
+  @@index([userId])
+  @@index([status])
+}
+
+// 11. ENROLMENT
+
+model Enrolment {
+  id            Uuid @id @onCreate(uuid())
+  applicationId Uuid @unique
+
+  startDate Date
+  endDate   Date?
+  status        EnrolmentStatus @default(ACTIVE)
+
+  createdAt     DateTime @default(now())
+
+  application Application @relation(
+    fields: [applicationId],
+    references: [id]
+  )
+
+  installments EnrolmentInstallment[]
+  review       Review?
+
+  @@check(
+    expression: sql`"endDate" IS NULL OR "endDate" >= "startDate"`,
+    name: "enrolment_valid_date_range"
+  )
+}
+
+// 12. ENROLMENT INSTALLMENT
+
+
+model EnrolmentInstallment {
+  id          Uuid @id @onCreate(uuid())
+  enrolmentId Uuid
+
+  periodStart Date
+  periodEnd   Date
+
+  amountPaisa BigInt
+  dueDate     Date
+
+  status      InstallmentStatus @default(PENDING)
+
+  createdAt   DateTime @default(now())
+
+  enrolment Enrolment @relation(
+    fields: [enrolmentId],
+    references: [id]
+  )
+
+  payments Payment[]
+
+  @@unique([enrolmentId, periodStart])
+   
+  @@check(
+    expression: sql`"periodEnd" >= "periodStart"`,
+    name: "installment_valid_period"
+  )
+
+  @@check(
+    expression: sql`"amountPaisa" > 0`,
+    name: "installment_amount_positive"
+  )
+
+  @@index([enrolmentId, status])
+}
+
+// 13. REVIEW
+
+model Review {
+  id          Uuid @id @onCreate(uuid())
+  enrolmentId Uuid @unique
+
+  rating      Int
+  comment     String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   temporal.UpdatedAt
+
+  enrolment Enrolment @relation(
+    fields: [enrolmentId],
+    references: [id]
+  )
+
+  @@check(
+    expression: sql`"rating" >= 1 AND "rating" <= 5`,
+    name: "review_rating_range"
+  )
+}
+
+// 14. COMMISSION RULE
+
+model CommissionRule {
+  id          Uuid @id @onCreate(uuid())
+
+  rateBps     Int
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  isActive    Boolean @default(true)
+
+  createdAt   DateTime @default(now())
+  updatedAt   temporal.UpdatedAt
+
+  @@check(
+    expression: sql`"rateBps" >= 0 AND "rateBps" <= 10000`,
+    name: "commission_rate_valid_range"
+  )
+
+  @@check(
+    expression: sql`"effectiveTo" IS NULL OR "effectiveTo" > "effectiveFrom"`,
+    name: "commission_valid_date_range"
+  )
+
+  @@index([isActive, effectiveFrom])
+}
+
+// 15. PAYMENT
+
+model Payment {
+  id                       Uuid @id @onCreate(uuid())
+  installmentId            Uuid
+
+  gateway                  PaymentGateway
+  transactionReference     String @unique
+  gatewayReference         String?
+
+  amountPaisa              BigInt
+  commissionRateBps        Int
+  commissionAmountPaisa    BigInt
+  institutionAmountPaisa   BigInt
+  gatewayFeePaisa          BigInt?
+
+  status                   PaymentStatus @default(PENDING)
+  paidAt                   DateTime?
+
+  createdAt                DateTime @default(now())
+  updatedAt                temporal.UpdatedAt
+
+  installment EnrolmentInstallment @relation(
+    fields: [installmentId],
+    references: [id]
+  )
+
+  events PaymentEvent[]
+  payoutItem PayoutItem?
+
+  @@unique([gateway, gatewayReference])
+  @@index([installmentId])
+  @@index([status])
+
+  @@check(
+    expression: sql`"amountPaisa" > 0`,
+    name: "payment_amount_positive"
+  )
+
+  @@check(
+    expression: sql`"commissionRateBps" >= 0 AND "commissionRateBps" <= 10000`,
+    name: "payment_commission_rate_valid"
+  )
+
+  @@check(
+    expression: sql`"commissionAmountPaisa" >= 0 AND "institutionAmountPaisa" >= 0`,
+    name: "payment_split_amounts_non_negative"
+  )
+
+  @@check(
+    expression: sql`"commissionAmountPaisa" + "institutionAmountPaisa" = "amountPaisa"`,
+    name: "payment_split_matches_total"
+  )
+
+  @@check(
+    expression: sql`"gatewayFeePaisa" IS NULL OR "gatewayFeePaisa" >= 0`,
+    name: "payment_gateway_fee_non_negative"
+  )
+}
+
+// 16. PAYMENT EVENT
+
+model PaymentEvent {
+  id              Uuid @id @onCreate(uuid())
+  paymentId       Uuid
+
+  gateway         PaymentGateway
+  eventReference  String
+  eventType       String
+
+  processingStatus EventProcessingStatus @default(RECEIVED)
+
+  receivedAt      DateTime @default(now())
+  processedAt     DateTime?
+
+  payment Payment @relation(
+    fields: [paymentId],
+    references: [id]
+  )
+
+  @@unique([gateway, eventReference])
+  @@index([paymentId])
+  @@index([processingStatus, receivedAt])
+}
+
+// 17. INSTITUTION PAYOUT
+
+model InstitutionPayout {
+  id             Uuid @id @onCreate(uuid())
+  institutionId  Uuid
+
+  totalAmountPaisa BigInt
+  status           PayoutStatus @default(PENDING)
+
+  payoutReference  String? @unique
+  notes            String?
+
+  createdAt        DateTime @default(now())
+  paidAt           DateTime?
+
+  institution Institution @relation(
+    fields: [institutionId],
+    references: [id]
+  )
+
+  items PayoutItem[]
+
+  @@index([institutionId, status])
+
+  @@check(
+    expression: sql`"totalAmountPaisa" > 0`,
+    name: "payout_total_positive"
+  )
+}
+
+// 18. PAYOUT ITEM
+
+model PayoutItem {
+  id          Uuid @id @onCreate(uuid())
+  payoutId    Uuid
+  paymentId   Uuid @unique
+
+  amountPaisa BigInt
+
+  createdAt   DateTime @default(now())
+
+  payout InstitutionPayout @relation(
+    fields: [payoutId],
+    references: [id]
+  )
+
+  payment Payment @relation(
+    fields: [paymentId],
+    references: [id]
+  )
+
+  @@index([payoutId])
+
+  @@check(
+    expression: sql`"amountPaisa" > 0`,
+    name: "payout_item_amount_positive"
+  )
 }
